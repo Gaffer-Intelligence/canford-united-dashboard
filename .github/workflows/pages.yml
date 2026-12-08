@@ -1,0 +1,80 @@
+name: Deploy Canford United dashboard
+
+on:
+  # Publish the complete dashboard once each Sunday, after the 22:00
+  # Europe/London private squad-sheet refresh has had time to finish.
+  schedule:
+    - cron: '30 22 * * 0'
+      timezone: 'Europe/London'
+  push:
+    branches: [main]
+    paths:
+      - 'public/data/**'
+      - 'public/assets/**'
+      - 'public/index.html'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: canford-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Extract initial website source
+        run: |
+          if [ ! -f public/index.html ]; then
+            unzip -oq dashboard.zip -d .
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install page build dependencies
+        run: python -m pip install "beautifulsoup4>=4.12,<5" "Pillow>=10,<13"
+      - name: Build branded WhatsApp preview if missing
+        run: |
+          if [ ! -s public/assets/whatsapp-preview.png ]; then
+            python scripts/build_social_preview.py
+          fi
+      - name: Verify live NonLeagueMatters data and refresh league snapshot
+        run: python scripts/sync.py
+      - name: Run dashboard tests
+        run: |
+          node tests/forecast.test.js
+          node tests/dashboard.test.js
+          python -m unittest discover -s tests -p '*test.py'
+      - name: Save newly extracted or refreshed website data
+        run: |
+          if [[ -n "$(git status --porcelain -- public scripts tests .gitignore)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public scripts tests .gitignore
+            git commit -m "Publish and update Canford dashboard [skip ci]"
+            git push || { echo "::error::Main changed during refresh; start a fresh workflow rather than force-push"; exit 1; }
+          fi
+      - name: Prepare optimized deployment assets
+        run: python scripts/prepare_deployment.py public "$RUNNER_TEMP/canford-site"
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/canford-site
+      - name: Deploy to Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
